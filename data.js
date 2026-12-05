@@ -1015,6 +1015,165 @@ func _physics_process(delta: float) -> void:
 		b.direction = Vector2.RIGHT.rotated(gun.global_rotation)
 		get_tree().current_scene.add_child(b)`,
 vars:[["speed","Movement speed in pixels per second."],["fire_rate","Seconds between shots while the button is held."],["cooldown","Counts down every frame; a shot is allowed at 0."],["gun.look_at()","Only the gun rotates, so the body can face its own way."]]}
+,
+{cat:"3D",title:"3D player movement (CharacterBody3D)",node:"CharacterBody3D",isNew:1,
+desc:"Walk, jump and turn to face the direction you move, relative to wherever the camera is looking. The base of every 3D action and adventure game.",
+cap:"Camera-relative input; the model turns with lerp_angle",try:"Click the preview: arrows/WASD move, Space jumps",
+ranges:{speed:[1,15,0.5],jump_velocity:[1,12,0.5],turn_speed:[1,30,1]},
+code:`extends CharacterBody3D
+
+@export var speed: float = 5.0
+@export var jump_velocity: float = 4.5
+@export var turn_speed: float = 10.0
+
+@onready var model: Node3D = $Model
+
+var gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity")
+
+func _physics_process(delta: float) -> void:
+	if not is_on_floor():
+		velocity.y -= gravity * delta
+	if Input.is_action_just_pressed("ui_accept") and is_on_floor():
+		velocity.y = jump_velocity
+
+	var input := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+	var cam_basis := get_viewport().get_camera_3d().global_transform.basis
+	var forward := -cam_basis.z
+	forward.y = 0.0
+	forward = forward.normalized()
+	var right := cam_basis.x
+	right.y = 0.0
+	right = right.normalized()
+	var dir := (right * input.x - forward * input.y).normalized()
+
+	if dir != Vector3.ZERO:
+		velocity.x = dir.x * speed
+		velocity.z = dir.z * speed
+		var target_yaw := atan2(dir.x, dir.z)
+		model.rotation.y = lerp_angle(model.rotation.y, target_yaw, turn_speed * delta)
+	else:
+		velocity.x = move_toward(velocity.x, 0.0, speed)
+		velocity.z = move_toward(velocity.z, 0.0, speed)
+	move_and_slide()`,
+vars:[["speed","Walking speed in meters per second."],["jump_velocity","Upward speed at the start of a jump. In 3D, +Y is up."],["turn_speed","How fast the model turns to face the movement direction."],["cam_basis","The camera's axes, so 'up' on the keyboard always means away from the camera."],["lerp_angle()","Turns by the shortest way around, so the model never spins 350° instead of 10°."]]},
+
+{cat:"3D",title:"First-person camera (mouse look)",node:"CharacterBody3D",isNew:1,
+desc:"Classic FPS mouse look: moving the mouse left and right turns the body, up and down tilts the head, with a limit so you can't flip upside down.",
+cap:"Mouse X turns the body, mouse Y tilts the head (clamped)",try:"Move your mouse over the preview to look around",
+ranges:{mouse_sensitivity:[0.0005,0.01,0.0005],max_pitch_deg:[10,89,1]},
+code:`extends CharacterBody3D
+
+@export var mouse_sensitivity: float = 0.003
+@export var max_pitch_deg: float = 85.0
+
+@onready var head: Node3D = $Head
+
+func _ready() -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		rotate_y(-event.relative.x * mouse_sensitivity)
+		head.rotate_x(-event.relative.y * mouse_sensitivity)
+		var limit := deg_to_rad(max_pitch_deg)
+		head.rotation.x = clampf(head.rotation.x, -limit, limit)
+	if event.is_action_pressed("ui_cancel"):
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE`,
+vars:[["mouse_sensitivity","Radians turned per pixel of mouse movement."],["max_pitch_deg","How far up and down you can look. 85–89 feels natural."],["MOUSE_MODE_CAPTURED","Hides the cursor and keeps it inside the window, so you can turn forever."],["event.relative","How far the mouse moved since the last event, in pixels."]]},
+
+{cat:"3D",title:"Third-person orbit camera (SpringArm3D)",node:"Node3D",isNew:1,
+desc:"A camera that orbits around the player with the mouse. The SpringArm3D pulls the camera closer when a wall gets in the way, so it never goes through geometry.",
+cap:"The spring arm shortens when a wall blocks the view",try:"Move your mouse over the preview to orbit; drag distance",
+ranges:{mouse_sensitivity:[0.001,0.01,0.0005],distance:[1,12,0.5],min_pitch_deg:[-89,0,1],max_pitch_deg:[0,60,1]},
+code:`extends Node3D
+
+@export var mouse_sensitivity: float = 0.004
+@export var distance: float = 5.0
+@export var min_pitch_deg: float = -60.0
+@export var max_pitch_deg: float = 20.0
+
+@onready var spring_arm: SpringArm3D = $SpringArm3D
+
+func _ready() -> void:
+	spring_arm.spring_length = distance
+	spring_arm.add_excluded_object(get_parent().get_rid())
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		rotation.y -= event.relative.x * mouse_sensitivity
+		rotation.x -= event.relative.y * mouse_sensitivity
+		rotation.x = clampf(rotation.x, deg_to_rad(min_pitch_deg), deg_to_rad(max_pitch_deg))`,
+vars:[["distance","How far behind the player the camera sits when nothing is in the way."],["min_pitch_deg / max_pitch_deg","How far the camera can tilt down and up."],["spring_length","The arm's full length; it shortens automatically on collisions."],["add_excluded_object()","Stops the arm from colliding with the player itself."]]},
+
+{cat:"3D",title:"Raycast from camera (shoot / interact)",node:"Camera3D",isNew:1,
+desc:"Finds what's under the crosshair: the first object a ray from the center of the screen hits. Used for shooting, picking up items and pressing buttons.",
+cap:"A ray from the screen center returns the first collider it hits",try:"Move the mouse to aim, click to shoot; drag ray_length",
+ranges:{ray_length:[1,100,1]},
+code:`extends Camera3D
+
+@export var ray_length: float = 100.0
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("shoot"):
+		var hit := cast_from_center()
+		if hit and hit.collider.has_method("take_hit"):
+			hit.collider.take_hit(10, hit.position)
+
+func cast_from_center() -> Dictionary:
+	var center := get_viewport().get_visible_rect().size / 2
+	var from := project_ray_origin(center)
+	var to := from + project_ray_normal(center) * ray_length
+	var query := PhysicsRayQueryParameters3D.create(from, to)
+	return get_world_3d().direct_space_state.intersect_ray(query)`,
+vars:[["ray_length","Maximum reach in meters. Small values make an interact range; large values a gun."],["project_ray_origin / normal","Turn a screen point into a 3D starting point and direction."],["hit","Dictionary with collider, position and normal; empty when nothing was hit."]]},
+
+{cat:"3D",title:"Smooth look-at (turrets, enemies)",node:"Node3D",isNew:1,
+desc:"Turns a turret, enemy or NPC smoothly toward a target instead of snapping instantly, and only left and right so it never tilts.",
+cap:"lerp_angle turns a little toward the target every frame",try:"Move your mouse over the preview to move the target",
+ranges:{turn_speed:[0.5,20,0.5]},
+code:`extends Node3D
+
+@export var target: Node3D
+@export var turn_speed: float = 4.0
+
+func _process(delta: float) -> void:
+	if target == null:
+		return
+	var to_target := target.global_position - global_position
+	to_target.y = 0.0
+	if to_target.length() < 0.01:
+		return
+	var target_yaw := atan2(-to_target.x, -to_target.z)
+	rotation.y = lerp_angle(rotation.y, target_yaw, turn_speed * delta)`,
+vars:[["target","The node to face, assigned in the Inspector."],["turn_speed","Higher tracks faster; very high values look like snapping."],["to_target.y = 0","Ignores height, so the node only turns and never leans."],["atan2(-x, -z)","Angle that makes Godot's forward (-Z) point at the target."]]},
+
+{cat:"3D",title:"Head bob (first-person)",node:"Camera3D",isNew:1,
+desc:"Gently bobs the first-person camera up and down while walking, and settles smoothly when you stop. Small detail, big difference in feel.",
+cap:"Camera offset follows a sine wave while walking (preview exaggerates ×3)",try:"Click to stop or start walking",
+ranges:{bob_frequency:[0.5,6,0.1],bob_amplitude:[0,0.3,0.01]},
+code:`extends Camera3D
+
+@export var player: CharacterBody3D
+@export var bob_frequency: float = 2.0
+@export var bob_amplitude: float = 0.06
+
+var bob_time := 0.0
+var base_position := Vector3.ZERO
+
+func _ready() -> void:
+	base_position = position
+
+func _process(delta: float) -> void:
+	var speed := Vector2(player.velocity.x, player.velocity.z).length()
+	var moving := player.is_on_floor() and speed > 0.1
+	var target := base_position
+	if moving:
+		bob_time += delta * speed
+		target.y += sin(bob_time * bob_frequency) * bob_amplitude
+		target.x += cos(bob_time * bob_frequency * 0.5) * bob_amplitude
+	position = position.lerp(target, 10.0 * delta)`,
+vars:[["bob_frequency","Steps per meter walked. Faster walking bobs faster automatically."],["bob_amplitude","How far the camera moves, in meters. Keep it small."],["base_position","The camera's resting spot; bobbing is always added to this."],["position.lerp()","Eases back to rest when you stop instead of snapping."]]}
 
 ];
 
@@ -1187,6 +1346,38 @@ Object.assign(MISTAKES,{
 "Pathfinding (NavigationAgent2D)":[["Enemy doesn't move at all","The navigation map isn't ready on the first frame. Set the target from the timer as shown, not in _ready()."],["Enemy gets stuck on corners","Raise Agent Radius on the NavigationPolygon and rebake, so paths keep a gap from walls."],["Path goes straight through a wall","The polygon wasn't rebaked after moving obstacles. Click Bake NavigationPolygon again."]],
 "Y-sort (walk behind objects)":[["Player is always drawn on top","Y Sort Enabled is on the wrong node. It must be on the parent that holds both the player and the objects."],["Player goes behind a tree too early","The sort point is the sprite's center. Move the origin to the feet with foot_offset or the Offset property."],["Player's weapon or shadow sorts separately","Y-sorting applies to children too. Keep those parts as children of the player, not of the world."]],
 "Twin-stick shooter player":[["Bullets come out sideways","The gun art points up. look_at aims the +X axis, so rotate the art to point right."],["Error: The InputMap action \"move_left\" doesn't exist","Add all five actions in the Input Map; this recipe doesn't use the built-in ui_ actions."],["Fires too fast or too slow","fire_rate is seconds between shots: 0.1 is ten shots per second."]]
+});
+Object.assign(SETUP,{
+"3D player movement (CharacterBody3D)":{tree:`Player (CharacterBody3D)  ← attach script
+├─ Model (Node3D)
+│  └─ MeshInstance3D      ← Mesh: CapsuleMesh for testing
+└─ CollisionShape3D       ← Shape: CapsuleShape3D`,steps:["Scene → New Scene → Other Node → CharacterBody3D. Rename it Player and save it.","Add a Node3D named Model with a MeshInstance3D inside (Mesh → New CapsuleMesh), and a CollisionShape3D (Shape → New CapsuleShape3D). Raise both by 1 so they stand on the floor.","Attach the script.","Make a level: a StaticBody3D floor (MeshInstance3D with a PlaneMesh plus a matching CollisionShape3D), a DirectionalLight3D, and the player.","The scene needs a camera: use the Third-person orbit camera recipe, or any Camera3D with Current ticked."],run:"Press F6. Arrows move relative to the camera, Space jumps, and the model turns to face where it walks."},
+"First-person camera (mouse look)":{tree:`Player (CharacterBody3D)  ← attach script
+├─ CollisionShape3D       ← CapsuleShape3D
+└─ Head (Node3D)          ← at eye height, y ≈ 1.6
+   └─ Camera3D`,steps:["Build the tree above and move Head up to eye height (about 1.6).","Attach the script. Yaw turns the whole body; pitch turns only Head, so walking stays level.","For WASD movement, use the 3D player movement script but take forward from the body itself: -global_transform.basis.z.","Esc frees the mouse. To capture it again on click, add:\nif event is InputEventMouseButton:\n\tInput.mouse_mode = Input.MOUSE_MODE_CAPTURED"],run:"Press F6. The cursor disappears and moving the mouse looks around; up and down stop at max_pitch_deg."},
+"Third-person orbit camera (SpringArm3D)":{tree:`Player (CharacterBody3D)
+└─ CameraPivot (Node3D)   ← attach script, at head height
+   └─ SpringArm3D         ← Shape: SphereShape3D, radius 0.2
+      └─ Camera3D         ← position 0, 0, 0`,steps:["Add a Node3D named CameraPivot directly under the player at head height (y ≈ 1.5) and attach the script.","Add a SpringArm3D under it and set Shape → New SphereShape3D with a small radius, so the camera can't slip through gaps.","Put a Camera3D inside the SpringArm3D, leave it at 0, 0, 0 and tick Current.","Set the SpringArm3D's Collision Mask to your walls' and floor's layer.","Pair it with the 3D player movement recipe, which already moves relative to the active camera."],run:"Press F6. Moving the mouse orbits around the player; backing toward a wall pulls the camera closer instead of through it."},
+"Raycast from camera (shoot / interact)":{tree:`Player (CharacterBody3D)
+└─ Head (Node3D)
+   └─ Camera3D            ← attach script`,steps:["Attach the script to the player's Camera3D. It works with the First-person camera recipe.","Project Settings → Input Map: add shoot and bind it to Left Mouse Button.","Targets need a collision body (StaticBody3D, RigidBody3D or CharacterBody3D) and a take_hit(amount, position) function.","For doors, buttons or pickups, check hit.collider.has_method(\"interact\") instead and call that, with ray_length around 3.","Add a crosshair: a CanvasLayer with a small TextureRect or Label centered on screen."],run:"Press F6, aim the center of the screen at a target and click. The target's take_hit runs."},
+"Smooth look-at (turrets, enemies)":{tree:`Turret (Node3D)
+├─ Base (MeshInstance3D)
+└─ Head (Node3D)          ← attach script
+   └─ Barrel (MeshInstance3D) ← points toward -Z`,steps:["Build the turret: a fixed base and a Head node that holds the barrel.","Make the barrel point along -Z, Godot's forward direction.","Attach the script to Head and drag the Player into the Target slot in the Inspector.","For enemies, put the same script on the enemy's Model node so it faces the player while moving."],run:"Press F6 and walk around the turret. It turns smoothly after you; raise turn_speed to track faster."},
+"Head bob (first-person)":{tree:`Player (CharacterBody3D)
+└─ Head (Node3D)
+   └─ Camera3D            ← attach script`,steps:["Use the player from the First-person camera recipe, with WASD movement added.","Attach the script to the Camera3D, then drag the Player node into the Player slot in the Inspector.","Keep bob_amplitude small, about 0.03–0.08. Big values look dramatic but can make players feel sick.","Add a setting to turn it off; some players need that for comfort."],run:"Press F6 and walk. The view bobs gently while moving and settles when you stop."}
+});
+Object.assign(MISTAKES,{
+"3D player movement (CharacterBody3D)":[["Moves the wrong way after turning the camera","Direction must come from the camera. Keep the cam_basis lines so up always means away from the camera."],["Model faces backwards while walking","Most Godot models face -Z. Use atan2(-dir.x, -dir.z) instead."],["Error: Invalid get index 'global_transform' (on base: 'null')","There's no active Camera3D. Add one and tick Current."]],
+"First-person camera (mouse look)":[["The view rolls sideways after looking around","Yaw and pitch are on the same node. Keep yaw on the body and pitch on Head."],["Can look upside down","The clamp is missing. Keep the clampf line."],["Mouse doesn't turn anything","The mouse isn't captured, or another node handled the event first. Check Input.mouse_mode and use _unhandled_input."]],
+"Third-person orbit camera (SpringArm3D)":[["Camera sticks inside the player","The arm hits the player's own collision. Keep add_excluded_object(get_parent().get_rid()) with the pivot as a direct child of the player."],["Camera still pokes through walls","Give the SpringArm3D a Shape; a thin ray slips through gaps."],["Camera faces away from the player","The Camera3D must sit at 0, 0, 0 inside the SpringArm3D with no rotation."]],
+"Raycast from camera (shoot / interact)":[["Always hits the player","The ray starts inside your own collision. Add query.exclude = [player.get_rid()] before intersect_ray."],["Never hits anything","The target has no collision shape, or ray_length is shorter than the distance."],["Pickups and triggers are ignored","Rays skip Area3D by default. Set query.collide_with_areas = true."]],
+"Smooth look-at (turrets, enemies)":[["Faces directly away from the target","The barrel points along +Z. Rotate the mesh 180° or use atan2(to_target.x, to_target.z)."],["Spins the long way around","Use lerp_angle as shown, not lerp."],["Leans or tilts toward the target","Keep to_target.y = 0 so it only turns left and right."]],
+"Head bob (first-person)":[["Error: Invalid get index 'velocity' (on base: 'Nil')","The Player slot is empty. Assign it in the Inspector."],["Camera slowly drifts away","Bobbing must be added to base_position, not to the current position."],["Bobs while jumping","Keep the is_on_floor() check so it only bobs while walking."]]
 });
 const GETTING_STARTED = [
  ["Install Godot","Download Godot 4 (Standard version) from godotengine.org. It's free and needs no installer: unzip and run."],
